@@ -8,6 +8,7 @@ import re
 import subprocess
 from pathlib import Path
 
+from capstone.executables import github_cli, trusted_tool
 from capstone.workflow import Run, approved_html
 
 
@@ -29,28 +30,11 @@ def configured_target() -> str | None:
 
 
 def _gh_executable() -> Path:
+    gh = github_cli()
     cwd = Path.cwd().resolve()
-    folders = [Path(entry) for entry in os.environ.get("PATH", "").split(os.pathsep) if entry]
-    if os.name == "nt" and os.environ.get("ProgramFiles"):
-        folders.insert(0, Path(os.environ["ProgramFiles"]) / "GitHub CLI")
-    name = "gh.exe" if os.name == "nt" else "gh"
-
-    def in_working_directory(folder: Path) -> bool:
-        return folder == cwd or (cwd.parent != cwd and cwd in folder.parents)
-
-    for folder in folders:
-        if not folder.is_absolute() or in_working_directory(folder):
-            continue
-        try:
-            directory = folder.resolve(strict=True)
-            if in_working_directory(directory):
-                continue
-            executable = (directory / name).resolve(strict=True)
-        except (OSError, RuntimeError):
-            continue
-        if not in_working_directory(executable.parent) and executable.is_file() and os.access(executable, os.X_OK):
-            return executable
-    raise FileNotFoundError
+    if cwd.parent != cwd and gh.is_relative_to(cwd):
+        raise PermissionError("Project-local executables are not supported.")
+    return trusted_tool(gh)
 
 
 def _api(path: str, body: dict | None = None, *, many: bool = False) -> dict | list:
@@ -64,7 +48,7 @@ def _api(path: str, body: dict | None = None, *, many: bool = False) -> dict | l
             env.pop("GITHUB_TOKEN", None)
         env["GH_PROMPT_DISABLED"] = "1"
         if os.name != "nt":
-            env["PATH"] = os.defpath  # System helpers used by the OS keyring.
+            env["PATH"] = "/usr/bin"  # System helpers used by the OS keyring.
         result = subprocess.run(
             args, input=json.dumps(body) if body is not None else "",
             capture_output=True, encoding="utf-8", timeout=25, check=True,
@@ -74,8 +58,8 @@ def _api(path: str, body: dict | None = None, *, many: bool = False) -> dict | l
         if not isinstance(response, list if many else dict):
             raise ValueError
         return response
-    except FileNotFoundError:
-        raise ValueError("Publishing requires the GitHub CLI (gh) on the server.") from None
+    except (FileNotFoundError, PermissionError):
+        raise ValueError("Publishing requires the GitHub CLI in a protected system installation.") from None
     except (OSError, ValueError, subprocess.SubprocessError):
         raise ValueError(
             "GitHub could not confirm the operation. Check the server's gh login, "

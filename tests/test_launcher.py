@@ -193,11 +193,21 @@ def test_healthy_server_opens_browser_without_server_environment(guided_shell, m
         close=lambda: None,
     )
     monkeypatch.setattr(launcher, "HTTPConnection", lambda addr, port, timeout: connection)
-    monkeypatch.setattr(launcher.subprocess, "Popen", lambda command, env: launches.append((command, env)))
+    monkeypatch.setenv("PATH", "untrusted-tools")
+    monkeypatch.setenv("BROWSER", "untrusted-browser")
+    monkeypatch.setattr(launcher, "trusted_tool", lambda path: path)
+    monkeypatch.setattr(launcher.subprocess, "Popen", lambda command, **kw: launches.append((command, kw)))
     launcher._open_browser_when_ready(SimpleNamespace(poll=lambda: None), 8502)
     assert requests == [("GET", "/_stcore/health")]
-    assert launches == [([sys.executable, "-I", "-m", "webbrowser", "http://127.0.0.1:8502"],
-                         {"SYSTEMROOT": "fixture-root"})]
+    (command, options), = launches
+    assert command[-1] == "http://127.0.0.1:8502"
+    assert options["cwd"] == Path(command[0]).parent
+    if os.name == "nt":
+        assert command[:-1] == [sys.executable, "-I", "-S", "-c", "import os,sys; os.startfile(sys.argv[1])"]
+        assert options["env"] == {"SYSTEMROOT": "fixture-root"}
+    else:
+        assert command[0] == ("/usr/bin/open" if sys.platform == "darwin" else "/usr/bin/xdg-open")
+        assert options["env"] == {"SYSTEMROOT": "fixture-root", "PATH": "/usr/bin"}
     launcher._open_browser_when_ready(SimpleNamespace(poll=lambda: 1), 8502)
     assert len(launches) == 1
 

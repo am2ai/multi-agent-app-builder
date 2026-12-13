@@ -13,6 +13,7 @@ from contextlib import closing
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 
+from capstone.executables import trusted_tool
 from capstone.providers import default_provider, local_base_url, require_anonymous_local
 from capstone.settings import workspace_lock
 
@@ -118,13 +119,20 @@ def _open_browser_when_ready(server: subprocess.Popen, port: int) -> None:
         return
     # A newly started browser must not inherit provider keys from the server or shell.
     desktop_vars = {
-        "PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA",
+        "SYSTEMROOT", "WINDIR", "COMSPEC", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA",
         "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "HOME", "DISPLAY", "WAYLAND_DISPLAY",
         "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "XAUTHORITY", "LANG",
     }
     browser_env = {name: value for name, value in os.environ.items() if name.upper() in desktop_vars}
     try:
-        subprocess.Popen([sys.executable, "-I", "-m", "webbrowser", url], env=browser_env)
+        if os.name == "nt":
+            # Use the registered URL handler directly, without webbrowser's PATH fallback.
+            command = [sys.executable, "-I", "-S", "-c", "import os,sys; os.startfile(sys.argv[1])", url]
+        else:
+            helper = "open" if sys.platform == "darwin" else "xdg-open"
+            command = [str(trusted_tool(Path("/usr/bin") / helper)), url]
+            browser_env["PATH"] = "/usr/bin"
+        subprocess.Popen(command, env=browser_env, cwd=Path(command[0]).parent)
     except OSError:
         print("Open the workspace address above in your browser.", flush=True)
 

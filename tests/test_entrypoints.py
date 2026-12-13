@@ -120,6 +120,8 @@ class PublicationTests(unittest.TestCase):
         self.run = run_workflow("Build a counter.", fresh_provider())
         self.repo = PrivateRepository()
         self.gh = fixture_gh(Path(self.temp.name) / "tools")
+        self.enterContext(patch("capstone.publish.github_cli", return_value=self.gh))
+        self.enterContext(patch("capstone.executables._protected", return_value=True))
         env = {**DEPLOYMENT, "PATH": str(self.gh.parent)}
         self.enterContext(patch.dict(os.environ, env, clear=True))
         self.transport = self.enterContext(patch("capstone.publish.subprocess.run", side_effect=self.repo))
@@ -143,7 +145,7 @@ class PublicationTests(unittest.TestCase):
             self.assertEqual(request.kwargs["cwd"], self.gh.parent)
             expected = {"GH_PROMPT_DISABLED": "1", "GH_CONFIG_DIR": config, "GH_TOKEN": "fixture"}
             if os.name != "nt":
-                expected["PATH"] = os.defpath
+                expected["PATH"] = "/usr/bin"
             self.assertEqual(request.kwargs["env"], expected)
 
     def test_only_workspace_cli_present_stops_before_subprocess(self):
@@ -312,12 +314,13 @@ class CliTests(unittest.TestCase):
             tempfile.TemporaryDirectory() as tools,
             patch("capstone.cli.create_provider", return_value=nullcontext(fake)) as factory,
             patch.dict(os.environ, {**DEPLOYMENT, "PATH": tools}, clear=True),
+            patch("capstone.publish.github_cli", return_value=fixture_gh(Path(tools))),
+            patch("capstone.executables._protected", return_value=True),
             patch("capstone.cli.output_dir", return_value=Path(directory)),
             patch("capstone.publish.subprocess.run", side_effect=repo),
             patch("builtins.input", side_effect=replies),
             redirect_stdout(stdout), redirect_stderr(stderr),
         ):
-            fixture_gh(Path(tools))
             code = cli.main(argv)
         return code, stdout.getvalue(), stderr.getvalue(), factory
 
