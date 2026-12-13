@@ -94,6 +94,9 @@ def test_symlink_in_installation_is_rejected(tool, monkeypatch):
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX ownership and write bits")
 def test_root_owned_and_no_group_or_other_writes(tool, monkeypatch):
+    monkeypatch.setattr(executables.sys, "platform", "linux")
+    monkeypatch.setattr(executables, "_linux_filesystem", lambda path: 0xEF53)
+    monkeypatch.setattr(os, "listxattr", lambda path, **kw: [], raising=False)
     for uid, mode, expected in [(0, 0o755, True), (1, 0o755, False), (0, 0o775, False), (0, 0o757, False)]:
         assert executables._protected(Path("/usr/bin"), SimpleNamespace(st_uid=uid, st_mode=mode)) == expected
     # Check the real system ancestors. Model a root-owned regular CLI without
@@ -107,6 +110,47 @@ def test_root_owned_and_no_group_or_other_writes(tool, monkeypatch):
         patch.setattr(Path, "lstat", lambda path: installed if path == system_cli else original(path))
         patch.setattr(os, "access", lambda path, mode: path == system_cli and mode == os.X_OK)
         assert executables.trusted_tool(system_cli) == system_cli
+
+
+@pytest.mark.parametrize("filesystem", [0xEF53, 0x58465342, 0x9123683E, 0x6969, 0x794C7630, 0])
+def test_explicit_local_filesystem_allowlist(tool, monkeypatch, filesystem):
+    monkeypatch.setattr(executables.sys, "platform", "linux")
+    monkeypatch.setattr(executables, "_linux_filesystem", lambda path: filesystem)
+    monkeypatch.setattr(os, "listxattr", lambda path, *, follow_symlinks: ["security.selinux"], raising=False)
+    assert executables._plain_unix_permissions(tool) == (filesystem in {0xEF53, 0x58465342, 0x9123683E})
+
+
+@pytest.mark.parametrize("attribute", ["system.posix_acl_access", "system.nfs4_acl", "security.NTACL"])
+@pytest.mark.parametrize("on_parent", [True, False])
+def test_acl_on_tool_or_ancestor_stops_before_authentication(tool, monkeypatch, attribute, on_parent):
+    restricted = tool.parent if on_parent else tool
+    monkeypatch.setattr(executables.sys, "platform", "linux")
+    monkeypatch.setattr(executables, "_linux_filesystem", lambda path: 0xEF53)
+    monkeypatch.setattr(os, "listxattr", lambda path, **kw: [attribute] if path == restricted else [], raising=False)
+    # Isolate the ACL decision from the test account's native ownership.
+    monkeypatch.setattr(executables, "_protected", lambda path, info: executables._plain_unix_permissions(path))
+    monkeypatch.setattr(publish, "github_cli", lambda: tool)
+    spawn = Mock()
+    monkeypatch.setattr(publish.subprocess, "run", spawn)
+    with pytest.raises(ValueError, match="protected system installation"):
+        publish._api("user")
+    spawn.assert_not_called()
+
+
+def test_unknown_platform_and_failed_inspection_are_not_trusted(tool, monkeypatch):
+    monkeypatch.setattr(executables.sys, "platform", "unknown")
+    assert not executables._plain_unix_permissions(tool)
+    monkeypatch.setattr(executables.sys, "platform", "linux")
+    monkeypatch.setattr(executables, "_linux_filesystem", Mock(side_effect=OSError))
+    assert not executables._plain_unix_permissions(tool)
+    monkeypatch.setattr(executables, "_linux_filesystem", lambda path: 0xEF53)
+    monkeypatch.setattr(os, "listxattr", Mock(side_effect=PermissionError), raising=False)
+    assert not executables._plain_unix_permissions(tool)
+
+
+@pytest.mark.skipif(executables.sys.platform != "linux", reason="Linux statfs")
+def test_native_linux_filesystem_probe():
+    assert executables._linux_filesystem(Path("/usr/bin")) > 0
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows installation ACLs")

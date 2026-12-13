@@ -2,6 +2,7 @@
 
 import os
 import stat
+import sys
 from pathlib import Path
 
 
@@ -72,10 +73,36 @@ def _windows_protected(path: Path) -> bool:
         c.windll.kernel32.LocalFree(descriptor)
 
 
+# Linux statfs(2) identifiers for local ext2/3/4, XFS and Btrfs.
+_LOCAL_FILESYSTEMS = {0xEF53, 0x58465342, 0x9123683E}
+
+
+def _linux_filesystem(path: Path) -> int:
+    import ctypes as c
+
+    # Only f_type (the first word) is needed. Reserve space for the entire
+    # structure without imposing an architecture-specific layout on its tail.
+    result = (c.c_ulong * 128)()
+    if c.CDLL(None).statfs(os.fsencode(path), c.byref(result)) != 0:
+        raise PermissionError("Cannot determine the installation filesystem.")
+    return result[0]
+
+
+def _plain_unix_permissions(path: Path) -> bool:
+    # A mode like 0755 alone cannot rule out named grants on every filesystem.
+    if sys.platform != "linux":
+        return False
+    try:
+        return (_linux_filesystem(path) in _LOCAL_FILESYSTEMS
+                and not any("acl" in name.lower() for name in os.listxattr(path, follow_symlinks=False)))
+    except (AttributeError, OSError, NotImplementedError):
+        return False
+
+
 def _protected(path: Path, info: os.stat_result) -> bool:
     if os.name == "nt":
         return not info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT and _windows_protected(path)
-    return info.st_uid == 0 and not info.st_mode & 0o022
+    return info.st_uid == 0 and not info.st_mode & 0o022 and _plain_unix_permissions(path)
 
 
 def trusted_tool(path: Path) -> Path:
